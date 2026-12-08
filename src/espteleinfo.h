@@ -8,6 +8,7 @@
 #include <ESP8266WiFi.h>
 #include <LibTeleinfo.h>
 #include <PubSubClient.h>
+#include <ESP8266HTTPClient.h>
 #include "version.h"
 
 // Linked list structure containing all values received
@@ -27,6 +28,8 @@ public:
 
     void init(_Mode_e tic_mode, bool triphase);
     void initMqtt(char *server, uint16_t port, char *username, char *password, int period_data);
+    // url HTTP (POST JSON), vide = désactivé
+    void initHttp(const char *url);
     void loop(void);
 
     // les données de consommation
@@ -57,7 +60,10 @@ public:
 
 private:
     char logBuffer[100];
+    bool mqtt_enabled = false;
     char mqtt_user[32];
+    char http_url[90] = {0};
+    unsigned long ts_http = 0;
     char mqtt_pwd[32];
 
     char *_adc0_ = (char *)"ADCO";
@@ -105,6 +111,7 @@ private:
     void SendAllUnsentData();
     void SendData(char *label, char *value);
     bool sendGenericData();
+    void SendHttp();
 
     void clearAllDiscovery();
     void deleteMqttDiscovery(String label);
