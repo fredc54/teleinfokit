@@ -67,11 +67,35 @@ void ESPTeleInfo::initMqtt(char *server, uint16_t port, char *username, char *pa
     // we use the power delay for generic data, *1000 to get ms
     delay_generic = period_data * 1000;
 
+    mqtt_enabled = (server[0] != '\0');
     mqttClient.setServer(server, port);
+}
+
+void ESPTeleInfo::initHttp(const char *url)
+{
+    http_url[0] = '\0';
+    if (url == nullptr || url[0] == '\0')
+    {
+        return;
+    }
+    // sans schéma, on suppose http://
+    if (strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0)
+    {
+        snprintf(http_url, sizeof(http_url), "http://%s", url);
+    }
+    else
+    {
+        strncpy(http_url, url, sizeof(http_url) - 1);
+        http_url[sizeof(http_url) - 1] = '\0';
+    }
 }
 
 bool ESPTeleInfo::connectMqtt()
 {
+    if (!mqtt_enabled)
+    {
+        return false;
+    }
     if (mqtt_user[0] == '\0')
     {
         return mqttClient.connect(UNIQUE_ID);
@@ -253,6 +277,17 @@ void ESPTeleInfo::loop(void)
             ts_generic = millis();
         }
 
+        // envoi HTTP (JSON) : même période que MQTT, au minimum toutes les 10 s
+        if (http_url[0] != '\0')
+        {
+            unsigned long period_http = (delay_generic > 0 && delay_generic > 10000) ? delay_generic : 10000;
+            if (millis() - ts_http > period_http)
+            {
+                SendHttp();
+                ts_http = millis();
+            }
+        }
+
         if (adresseCompteur[0] == '\0')
         {
             if (ticMode == TINFO_MODE_HISTORIQUE)
@@ -277,6 +312,10 @@ void ESPTeleInfo::loop(void)
 
 bool ESPTeleInfo::LogStartup()
 {
+    if (!mqtt_enabled)
+    {
+        return false;
+    }
     int8_t nbTry = 0;
     while (nbTry < NBTRY && !connectMqtt())
     {
@@ -316,6 +355,10 @@ bool ESPTeleInfo::sendGenericData()
 // 100 char max !
 void ESPTeleInfo::Log(String s)
 {
+    if (!mqtt_enabled)
+    {
+        return;
+    }
     int8_t nbTry = 0;
     while (nbTry < NBTRY && !connectMqtt())
     {
@@ -333,6 +376,11 @@ void ESPTeleInfo::sendMqttDiscovery()
 {
     discoveryDevice = "\"dev\":{\"ids\":\"" + String(UNIQUE_ID) + "\" ,\"name\":\"TeleInfoKit\",\"sw\":\"" + String(VERSION) + "\",\"mdl\":\"TeleInfoKit v4\",\"mf\": \"342apps\"}";
     mqttClient.setBufferSize(500);
+
+    if (!mqtt_enabled)
+    {
+        return;
+    }
 
     int8_t nbTry = 0;
     while (nbTry < NBTRY && !connectMqtt())
@@ -638,3 +686,83 @@ String ESPTeleInfo::sanitizeLabel(String input)
     input.replace("/", "_");
     return input;
 } 
+
+// Envoie toutes les valeurs TIC courantes en un seul POST JSON.
+// Les valeurs numériques sont envoyées sans guillemets (zéros de tête retirés).
+void ESPTeleInfo::SendHttp()
+{
+    if (http_url[0] == '\0' || WiFi.status() != WL_CONNECTED)
+    {
+        return;
+    }
+    ValueList *item = teleinfo.getList();
+    if (!item)
+    {
+        return;
+    }
+
+    String body;
+    body.reserve(1024);
+    body = "{\"id\":\"";
+    body += UNIQUE_ID;
+    body += "\"";
+
+    while (item->next)
+    {
+        item = item->next;
+        if (item->name == nullptr || item->name[0] == '\0' || item->value == nullptr)
+        {
+            continue;
+        }
+        body += ",\"";
+        body += sanitizeLabel(String(item->name));
+        body += "\":";
+
+        const char *v = item->value;
+        bool numeric = (v[0] != '\0');
+        for (const char *c = v; *c; c++)
+        {
+            if (*c < '0' || *c > '9')
+            {
+                numeric = false;
+                break;
+            }
+        }
+        if (numeric)
+        {
+            while (v[0] == '0' && v[1] != '\0')
+            {
+                v++;
+            }
+            body += v;
+        }
+        else
+        {
+            body += "\"";
+            for (const char *c = v; *c; c++)
+            {
+                if (*c == '"' || *c == '\\')
+                {
+                    body += '\\';
+                }
+                if ((unsigned char)*c >= 0x20)
+                {
+                    body += *c;
+                }
+            }
+            body += "\"";
+        }
+    }
+    body += "}";
+
+    // client dédié : wifiClient est utilisé par la connexion MQTT
+    WiFiClient httpWifiClient;
+    HTTPClient http;
+    http.setTimeout(1500);
+    if (http.begin(httpWifiClient, http_url))
+    {
+        http.addHeader("Content-Type", "application/json");
+        http.POST(body);
+        http.end();
+    }
+}
